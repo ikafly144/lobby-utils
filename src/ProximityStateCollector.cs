@@ -9,35 +9,53 @@ using UnityEngine;
 
 namespace LobbyUtils;
 
+public sealed record ProximitySnapshotEntry(string Json, long TimestampUtcMs);
+
 [SupportedOSPlatform("windows")]
 public static class ProximityStateCollector
 {
     private const float UpdateIntervalSeconds = 0.05f; // 20Hz
     private const float MaxOcclusionCheckDistance = 16.0f;
 
-    private static float _lastSampleRealtime;
-    private static string? _latestSnapshotJson;
+    private static float _nextSampleRealtime;
+    private static ProximitySnapshotEntry? _latestSnapshot;
     private static readonly Il2CppStructArray<RaycastHit2D> RayHits = new(8);
+
+    public static ProximitySnapshotEntry? GetLatestSnapshot()
+    {
+        return Volatile.Read(ref _latestSnapshot);
+    }
 
     public static string? GetLatestSnapshotJson()
     {
-        return Volatile.Read(ref _latestSnapshotJson);
+        return Volatile.Read(ref _latestSnapshot)?.Json;
     }
 
     public static void Update()
     {
         float now = Time.realtimeSinceStartup;
-        if (now - _lastSampleRealtime < UpdateIntervalSeconds)
+        if (now < _nextSampleRealtime)
         {
             return;
         }
-        _lastSampleRealtime = now;
+        if (_nextSampleRealtime <= 0f)
+        {
+            _nextSampleRealtime = now + UpdateIntervalSeconds;
+        }
+        else
+        {
+            _nextSampleRealtime += UpdateIntervalSeconds;
+            if (_nextSampleRealtime <= now)
+            {
+                _nextSampleRealtime = now + UpdateIntervalSeconds;
+            }
+        }
 
         try
         {
             var snapshot = CollectSnapshot();
             var json = JsonSerializer.Serialize(snapshot);
-            Volatile.Write(ref _latestSnapshotJson, json);
+            Volatile.Write(ref _latestSnapshot, new ProximitySnapshotEntry(json, snapshot.TimestampMs));
         }
         catch (Exception ex)
         {
