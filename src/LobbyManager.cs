@@ -416,6 +416,7 @@ public static class MainMenuManagerPatch
     public static void Postfix()
     {
         LobbyManager.DrainAndAttemptConnection();
+        ProximityStateCollector.Update();
     }
 }
 
@@ -426,6 +427,7 @@ public static class AmongUsClientUpdatePatch
     public static void Postfix()
     {
         LobbyManager.DrainAndAttemptConnection();
+        ProximityStateCollector.Update();
     }
 }
 

@@ -5,3 +5,4 @@ obj/
 *.userosscache
 *.sln.docstates
 .vscode/
+.amongus-libs/
