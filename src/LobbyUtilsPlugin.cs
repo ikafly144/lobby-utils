@@ -27,6 +27,7 @@ public class LobbyUtilsPlugin : BasePlugin
         }
 
         IPCServer.Start(PluginLog);
+        ProximityIPCServer.Start(PluginLog);
         Harmony.PatchAll();
     }
 }
