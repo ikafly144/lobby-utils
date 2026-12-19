@@ -26,6 +26,14 @@ public sealed class ProximityPlayerState
     [JsonPropertyName("colorId")]
     public int ColorId { get; set; }
 
+    [JsonPropertyName("bodyColor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BodyColor { get; set; }
+
+    [JsonPropertyName("shadowColor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ShadowColor { get; set; }
+
     [JsonPropertyName("x")]
     public float X { get; set; }
 

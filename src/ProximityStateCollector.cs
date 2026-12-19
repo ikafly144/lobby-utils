@@ -121,6 +121,17 @@ public static class ProximityStateCollector
         }
 
         bool computeOcclusion = snapshot.Phase == "Tasks" && hasLocalPos;
+        Il2CppStructArray<Color32>? playerColors = null;
+        Il2CppStructArray<Color32>? shadowColors = null;
+        try
+        {
+            playerColors = Palette.PlayerColors;
+            shadowColors = Palette.ShadowColors;
+        }
+        catch
+        {
+            // Palette may be unavailable during early initialization; clients fall back to vanilla colors.
+        }
 
         for (int i = 0; i < allPlayers.Count; i++)
         {
@@ -158,6 +169,8 @@ public static class ProximityStateCollector
                 PlayerId = pc.PlayerId,
                 Name = name,
                 ColorId = colorId,
+                BodyColor = TryFormatPaletteColor(playerColors, colorId),
+                ShadowColor = TryFormatPaletteColor(shadowColors, colorId),
                 X = pos.x,
                 Y = pos.y,
                 IsDead = isDead,
@@ -171,6 +184,16 @@ public static class ProximityStateCollector
         }
 
         return snapshot;
+    }
+
+    private static string? TryFormatPaletteColor(Il2CppStructArray<Color32>? colors, int colorId)
+    {
+        if (colors == null || colorId < 0 || colorId >= colors.Length)
+        {
+            return null;
+        }
+        var c = colors[colorId];
+        return $"#{c.r:X2}{c.g:X2}{c.b:X2}";
     }
 
     private static string DeterminePhase(AmongUsClient client)
