@@ -6,12 +6,12 @@
     <LangVersion>12</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>LobbyUtils</RootNamespace>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <Product>LobbyUtils</Product>
 
     <PluginId>net.sabafly.lobbyutils</PluginId>
     <PluginName>LobbyUtils</PluginName>
-    <PluginVersion>1.5.0</PluginVersion>
+    <PluginVersion>1.5.1</PluginVersion>
     <BepInExPluginGuid>$(PluginId)</BepInExPluginGuid>
     <BepInExPluginName>$(PluginName)</BepInExPluginName>
     <BepInExPluginVersion>$(PluginVersion)</BepInExPluginVersion>
@@ -37,7 +37,7 @@
 
   <ItemGroup Condition="'$(UseDirectGameReferences)' != 'true'">
     <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.755" IncludeAssets="compile" />
-    <PackageReference Include="AmongUs.GameLibs.Steam" Version="2025.11.18" IncludeAssets="compile" GeneratePathProperty="true" />
+    <PackageReference Include="AmongUs.GameLibs.Steam" Version="2026.9.29" IncludeAssets="compile" GeneratePathProperty="true" />
 
     <Reference Include="Assembly-CSharp">
       <HintPath>$(PkgAmongUs_GameLibs_Steam)\build\Assembly-CSharp.dll</HintPath>
