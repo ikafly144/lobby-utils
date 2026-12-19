@@ -15,7 +15,7 @@ public sealed record ProximitySnapshotEntry(string Json, long TimestampUtcMs);
 public static class ProximityStateCollector
 {
     private const float UpdateIntervalSeconds = 0.05f; // 20Hz
-    private const float MaxOcclusionCheckDistance = 16.0f;
+    private const float MaxOcclusionCheckDistance = 26.0f;
 
     private static float _nextSampleRealtime;
     private static ProximitySnapshotEntry? _latestSnapshot;
