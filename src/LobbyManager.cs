@@ -34,6 +34,7 @@ public static class LobbyManager
     private static readonly object ConnectionInfoLock = new();
     private static readonly object EndpointLock = new();
     private const float QueueDrainReadyDelaySeconds = 0.5f;
+    private const float DirectJoinTrackTimeoutSeconds = 30.0f;
     private static string? _lastRequestedServerIp;
     private static int? _lastRequestedServerPort;
     private static string? _lastRequestedMatchMakerIp;
@@ -41,6 +42,7 @@ public static class LobbyManager
     private static string? _lastRequestedLobbyCode;
     private static bool _directJoinRegionReapplied;
     private static bool _directJoinWasConnected;
+    private static float? _directJoinRequestedAt;
     private static float? _readyForJoinSince;
     private static bool _loggedQueueWait;
     private static string? _lastQueueWaitReason;
@@ -216,53 +218,52 @@ public static class LobbyManager
         bool isConnected = client.GameState != InnerNetClient.GameStates.NotJoined;
 
         var sm = FastDestroyableSingleton<ServerManager>.Instance;
-        var server = sm?.CurrentRegion?.Servers?.FirstOrDefault();
+        var server = GetPrimaryServer(sm?.CurrentRegion);
+        bool hasObservedServer = TryGetObservedServerEndpoint(out string? observedServerIp, out int? observedServerPort);
 
         string? reapplyIp = null;
         ushort? reapplyPort = null;
-        string? fallbackMmIp = null;
-        ushort? fallbackMmPort = null;
         lock (EndpointLock)
         {
+            bool expired = _directJoinRequestedAt.HasValue &&
+                           (Time.realtimeSinceStartup - _directJoinRequestedAt.Value) > DirectJoinTrackTimeoutSeconds;
+
             if (isConnected && !string.IsNullOrWhiteSpace(_lastRequestedMatchMakerIp) && _lastRequestedMatchMakerPort.HasValue)
             {
-                bool matchesLobby = !string.IsNullOrWhiteSpace(_lastRequestedLobbyCode) &&
-                                    !string.IsNullOrWhiteSpace(lobbyCode) &&
+                bool hasReqCode = !string.IsNullOrWhiteSpace(_lastRequestedLobbyCode);
+                bool hasObsCode = !string.IsNullOrWhiteSpace(lobbyCode);
+                bool matchesLobby = hasReqCode && hasObsCode &&
                                     string.Equals(_lastRequestedLobbyCode, lobbyCode, StringComparison.OrdinalIgnoreCase);
-                bool matchesServer = !string.IsNullOrWhiteSpace(_lastRequestedServerIp) &&
-                                     !string.IsNullOrWhiteSpace(serverIp) &&
-                                     string.Equals(_lastRequestedServerIp, serverIp, StringComparison.OrdinalIgnoreCase) &&
-                                     _lastRequestedServerPort == serverPort;
+                bool differentLobby = hasReqCode && hasObsCode && !matchesLobby;
+                bool matchesObservedServer = hasObservedServer &&
+                                             !string.IsNullOrWhiteSpace(_lastRequestedServerIp) &&
+                                             string.Equals(_lastRequestedServerIp, observedServerIp, StringComparison.OrdinalIgnoreCase) &&
+                                             _lastRequestedServerPort == observedServerPort;
 
-                if (matchesLobby || matchesServer)
+                if (differentLobby)
+                {
+                    ClearDirectJoinTrackingLocked();
+                }
+                else if (matchesLobby || (!hasObsCode && matchesObservedServer))
                 {
                     _directJoinWasConnected = true;
-                    fallbackMmIp = _lastRequestedMatchMakerIp;
-                    fallbackMmPort = _lastRequestedMatchMakerPort;
 
-                    bool targetValid = TryNormalizeMatchMaker(_lastRequestedMatchMakerIp, _lastRequestedMatchMakerPort, out _, out string reqHost, out ushort reqPort);
-                    bool currentMatches = false;
-                    if (targetValid && server != null && TryNormalizeMatchMaker(server.Ip, server.Port, out _, out string curHost, out ushort curPort))
-                    {
-                        currentMatches = string.Equals(reqHost, curHost, StringComparison.OrdinalIgnoreCase) && reqPort == curPort;
-                    }
-                    if (targetValid && !currentMatches && !_directJoinRegionReapplied)
+                    bool targetValid = TryNormalizeMatchMaker(_lastRequestedMatchMakerIp, _lastRequestedMatchMakerPort, out string reqScheme, out string reqHost, out ushort reqPort);
+                    if (targetValid && !MatchesNormalizedEndpoint(server, reqScheme, reqHost, reqPort) && !_directJoinRegionReapplied)
                     {
                         _directJoinRegionReapplied = true;
                         reapplyIp = _lastRequestedMatchMakerIp;
                         reapplyPort = _lastRequestedMatchMakerPort;
                     }
                 }
+                else if (expired)
+                {
+                    ClearDirectJoinTrackingLocked();
+                }
             }
-            else if (!isConnected && client.GameState == InnerNetClient.GameStates.NotJoined && PendingRequests.IsEmpty && _directJoinWasConnected)
+            else if (!isConnected && client.GameState == InnerNetClient.GameStates.NotJoined && PendingRequests.IsEmpty && (_directJoinWasConnected || expired))
             {
-                _lastRequestedServerIp = null;
-                _lastRequestedServerPort = null;
-                _lastRequestedMatchMakerIp = null;
-                _lastRequestedMatchMakerPort = null;
-                _lastRequestedLobbyCode = null;
-                _directJoinRegionReapplied = false;
-                _directJoinWasConnected = false;
+                ClearDirectJoinTrackingLocked();
             }
         }
 
@@ -270,11 +271,11 @@ public static class LobbyManager
         {
             LobbyUtilsPlugin.PluginLog.LogInfo($"Detected reverted CurrentRegion during direct-join session; reapplying {reapplyIp}:{reapplyPort}.");
             ApplyMatchMakerRegion(reapplyIp, reapplyPort, "revert-guard");
-            server = sm?.CurrentRegion?.Servers?.FirstOrDefault();
+            server = GetPrimaryServer(sm?.CurrentRegion);
         }
 
-        string? matchMakerIp = server?.Ip ?? fallbackMmIp;
-        int? matchMakerPort = server?.Port ?? fallbackMmPort;
+        string? matchMakerIp = server?.Ip;
+        int? matchMakerPort = server?.Port;
 
         lock (ConnectionInfoLock)
         {
@@ -294,6 +295,45 @@ public static class LobbyManager
                 MatchMakerPort: matchMakerPort,
                 JoinedPlayers: PlayerControl.AllPlayerControls.Count,
                 MaxPlayers: GameManager.Instance?.LogicOptions?.currentGameOptions.MaxPlayers);
+        }
+    }
+
+    private static void ClearDirectJoinTrackingLocked()
+    {
+        _lastRequestedServerIp = null;
+        _lastRequestedServerPort = null;
+        _lastRequestedMatchMakerIp = null;
+        _lastRequestedMatchMakerPort = null;
+        _lastRequestedLobbyCode = null;
+        _directJoinRegionReapplied = false;
+        _directJoinWasConnected = false;
+        _directJoinRequestedAt = null;
+    }
+
+    private static bool TryGetObservedServerEndpoint(out string? observedIp, out int? observedPort)
+    {
+        observedIp = null;
+        observedPort = null;
+        try
+        {
+            var client = AmongUsClient.Instance;
+            if (client == null || client.connection == null)
+            {
+                return false;
+            }
+            var rawIp = client.networkAddress;
+            var port = client.networkPort;
+            if (string.IsNullOrWhiteSpace(rawIp) || port <= 0)
+            {
+                return false;
+            }
+            observedIp = rawIp.Contains(':') ? $"[{rawIp}]" : rawIp;
+            observedPort = port;
+            return true;
+        }
+        catch (System.Exception)
+        {
+            return false;
         }
     }
 
@@ -445,7 +485,7 @@ public static class LobbyManager
                     return false;
                 }
                 string portText = s.Substring(closeBracket + 2);
-                if (!ushort.TryParse(portText, out embeddedPort))
+                if (!ushort.TryParse(portText, out embeddedPort) || embeddedPort == 0)
                 {
                     return false;
                 }
@@ -458,10 +498,11 @@ public static class LobbyManager
             if (firstColon >= 0 && firstColon == lastColon)
             {
                 string portText = s.Substring(lastColon + 1);
-                if (ushort.TryParse(portText, out embeddedPort))
+                if (!ushort.TryParse(portText, out embeddedPort) || embeddedPort == 0)
                 {
-                    parsedHost = s.Substring(0, lastColon);
+                    return false;
                 }
+                parsedHost = s.Substring(0, lastColon);
             }
         }
 
@@ -491,7 +532,18 @@ public static class LobbyManager
         return true;
     }
 
-    private static IRegionInfo? FindMatchingRegion(ServerManager serverManager, string targetHost, ushort targetPort)
+    private static ServerInfo? GetPrimaryServer(IRegionInfo? region) => region?.Servers?.FirstOrDefault();
+
+    private static bool MatchesNormalizedEndpoint(ServerInfo? srv, string targetScheme, string targetHost, ushort targetPort)
+    {
+        return srv != null &&
+               TryNormalizeMatchMaker(srv.Ip, srv.Port, out string srvScheme, out string srvHost, out ushort srvPort) &&
+               string.Equals(srvScheme, targetScheme, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(srvHost, targetHost, StringComparison.OrdinalIgnoreCase) &&
+               srvPort == targetPort;
+    }
+
+    private static IRegionInfo? FindMatchingRegion(ServerManager serverManager, string targetScheme, string targetHost, ushort targetPort)
     {
         var regions = serverManager.AvailableRegions;
         if (regions == null)
@@ -507,40 +559,9 @@ public static class LobbyManager
                 continue;
             }
 
-            var servers = region.Servers;
-            if (servers != null)
+            if (MatchesNormalizedEndpoint(GetPrimaryServer(region), targetScheme, targetHost, targetPort))
             {
-                for (int j = 0; j < servers.Length; j++)
-                {
-                    var srv = servers[j];
-                    if (srv == null)
-                    {
-                        continue;
-                    }
-                    if (TryNormalizeMatchMaker(srv.Ip, srv.Port, out _, out string srvHost, out ushort srvPort) &&
-                        string.Equals(srvHost, targetHost, StringComparison.OrdinalIgnoreCase) &&
-                        srvPort == targetPort)
-                    {
-                        return region;
-                    }
-                }
-            }
-
-            var dns = region.TryCast<DnsRegionInfo>();
-            if (dns != null)
-            {
-                if (TryNormalizeMatchMaker(dns.Fqdn, dns.Port, out _, out string fqdnHost, out ushort fqdnPort) &&
-                    string.Equals(fqdnHost, targetHost, StringComparison.OrdinalIgnoreCase) &&
-                    fqdnPort == targetPort)
-                {
-                    return region;
-                }
-                if (TryNormalizeMatchMaker(dns.DefaultIp, dns.Port, out _, out string defHost, out ushort defPort) &&
-                    string.Equals(defHost, targetHost, StringComparison.OrdinalIgnoreCase) &&
-                    defPort == targetPort)
-                {
-                    return region;
-                }
+                return region;
             }
         }
 
@@ -558,15 +579,15 @@ public static class LobbyManager
         var serverManager = FastDestroyableSingleton<ServerManager>.Instance;
         if (serverManager == null)
         {
-            LobbyUtilsPlugin.PluginLog.LogWarning($"[{context}] ServerManager is null; cannot set matchmaker region to {host}:{port}.");
+            LobbyUtilsPlugin.PluginLog.LogWarning($"[{context}] ServerManager is null; cannot set matchmaker region to {scheme}://{host}:{port}.");
             return false;
         }
 
         var prevRegion = serverManager.CurrentRegion;
-        var prevServer = prevRegion?.Servers?.FirstOrDefault();
+        var prevServer = GetPrimaryServer(prevRegion);
         LobbyUtilsPlugin.PluginLog.LogInfo($"[{context}] Switching region from '{prevRegion?.Name ?? "(none)"}' ({prevServer?.Ip ?? "-"}:{prevServer?.Port ?? 0}) to {scheme}://{host}:{port}.");
 
-        var existing = FindMatchingRegion(serverManager, host, port);
+        var existing = FindMatchingRegion(serverManager, scheme, host, port);
         if (existing != null)
         {
             serverManager.SetRegion(existing);
@@ -586,18 +607,15 @@ public static class LobbyManager
         }
 
         var afterRegion = serverManager.CurrentRegion;
-        var afterServer = afterRegion?.Servers?.FirstOrDefault();
-        bool matches = afterServer != null &&
-                       TryNormalizeMatchMaker(afterServer.Ip, afterServer.Port, out _, out string afterHost, out ushort afterPort) &&
-                       string.Equals(afterHost, host, StringComparison.OrdinalIgnoreCase) &&
-                       afterPort == port;
+        var afterServer = GetPrimaryServer(afterRegion);
+        bool matches = MatchesNormalizedEndpoint(afterServer, scheme, host, port);
         if (matches)
         {
             LobbyUtilsPlugin.PluginLog.LogInfo($"[{context}] Switched region to '{afterRegion?.Name ?? "(none)"}' ({afterServer?.Ip ?? "-"}:{afterServer?.Port ?? 0}).");
         }
         else
         {
-            LobbyUtilsPlugin.PluginLog.LogWarning($"[{context}] CurrentRegion after SetRegion does not match target {host}:{port}: got '{afterRegion?.Name ?? "(none)"}' ({afterServer?.Ip ?? "-"}:{afterServer?.Port ?? 0}).");
+            LobbyUtilsPlugin.PluginLog.LogWarning($"[{context}] CurrentRegion after SetRegion does not match target {scheme}://{host}:{port}: got '{afterRegion?.Name ?? "(none)"}' ({afterServer?.Ip ?? "-"}:{afterServer?.Port ?? 0}).");
         }
         return matches;
     }
@@ -609,34 +627,6 @@ public static class LobbyManager
         ushort mmPort = 0;
         bool hasMatchMaker = !string.IsNullOrWhiteSpace(request.MatchMakerIp) &&
                              TryNormalizeMatchMaker(request.MatchMakerIp, request.MatchMakerPort, out _, out mmHost, out mmPort);
-
-        lock (EndpointLock)
-        {
-            _lastRequestedServerIp = request.ServerIp;
-            _lastRequestedServerPort = request.ServerPort;
-            if (hasMatchMaker)
-            {
-                _lastRequestedMatchMakerIp = request.MatchMakerIp;
-                _lastRequestedMatchMakerPort = mmPort;
-                _lastRequestedLobbyCode = request.LobbyCode;
-                _directJoinRegionReapplied = false;
-                _directJoinWasConnected = false;
-            }
-            else
-            {
-                _lastRequestedMatchMakerIp = null;
-                _lastRequestedMatchMakerPort = null;
-                _lastRequestedLobbyCode = null;
-                _directJoinRegionReapplied = false;
-                _directJoinWasConnected = false;
-            }
-        }
-
-        if (hasMatchMaker)
-        {
-            ApplyMatchMakerRegion(request.MatchMakerIp!, mmPort, "direct-join");
-            LobbyUtilsPlugin.PluginLog.LogInfo($"Applied custom matchmaker region {mmHost}:{mmPort} for lobby code {request.LobbyCode}");
-        }
 
         if (!hasCode)
         {
@@ -650,7 +640,41 @@ public static class LobbyManager
         if (!TryConvertCode(request.LobbyCode!, out int gameId))
         {
             LobbyUtilsPlugin.PluginLog.LogError($"Invalid lobby code: {request.LobbyCode}");
+            lock (EndpointLock)
+            {
+                ClearDirectJoinTrackingLocked();
+            }
             return;
+        }
+
+        lock (EndpointLock)
+        {
+            _lastRequestedServerIp = request.ServerIp;
+            _lastRequestedServerPort = request.ServerPort;
+            if (hasMatchMaker)
+            {
+                _lastRequestedMatchMakerIp = request.MatchMakerIp;
+                _lastRequestedMatchMakerPort = mmPort;
+                _lastRequestedLobbyCode = request.LobbyCode;
+                _directJoinRegionReapplied = false;
+                _directJoinWasConnected = false;
+                _directJoinRequestedAt = Time.realtimeSinceStartup;
+            }
+            else
+            {
+                _lastRequestedMatchMakerIp = null;
+                _lastRequestedMatchMakerPort = null;
+                _lastRequestedLobbyCode = null;
+                _directJoinRegionReapplied = false;
+                _directJoinWasConnected = false;
+                _directJoinRequestedAt = null;
+            }
+        }
+
+        if (hasMatchMaker)
+        {
+            ApplyMatchMakerRegion(request.MatchMakerIp!, mmPort, "direct-join");
+            LobbyUtilsPlugin.PluginLog.LogInfo($"Applied custom matchmaker region {mmHost}:{mmPort} for lobby code {request.LobbyCode}");
         }
 
         AmongUsClient.Instance.StartCoroutine(AmongUsClient.Instance.CoJoinOnlinePublicGame(gameId, request.ServerIp, request.ServerPort, AmongUsClient.MainMenuTarget.OnlineMenu));
