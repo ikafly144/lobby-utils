@@ -154,7 +154,21 @@ public static class IPCServer
     {
         if (!string.IsNullOrWhiteSpace(message.Code) && !string.IsNullOrWhiteSpace(message.Ip) && message.Port.HasValue)
         {
-            LobbyManager.Enqueue(new LobbyRequest(message.Code, message.Ip, message.Port.Value, message.MatchMakerIp, message.MatchMakerPort), "IPC");
+            string? mmIp = null;
+            ushort? mmPort = null;
+            if (!string.IsNullOrWhiteSpace(message.MatchMakerIp))
+            {
+                if (LobbyManager.TryNormalizeMatchMaker(message.MatchMakerIp, message.MatchMakerPort, out _, out _, out ushort normalizedPort))
+                {
+                    mmIp = message.MatchMakerIp;
+                    mmPort = normalizedPort;
+                }
+                else
+                {
+                    _logger?.LogWarning($"Ignored invalid IPC matchmaker endpoint: {message.MatchMakerIp} (port={message.MatchMakerPort?.ToString() ?? "none"}).");
+                }
+            }
+            LobbyManager.Enqueue(new LobbyRequest(message.Code, message.Ip, message.Port.Value, mmIp, mmPort), "IPC");
             WriteResponse(
                 writer,
                 new IPCResponse

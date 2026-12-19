@@ -13,7 +13,7 @@ jobs:
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
-      AMONG_US_LIBS_VERSION: 2025.11.18
+      AMONG_US_LIBS_VERSION: 2026.9.29
       AMONG_US_LIBS_DIR: ${{ github.workspace }}\.amongus-libs
     strategy:
       fail-fast: false
